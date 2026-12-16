@@ -1,204 +1,98 @@
-name: RDP
-
+name: RDP Rocket Setup
 
 on:
-
   workflow_dispatch:
 
+env:
+  TAILSCALE_AUTHKEY: "tskey-auth-kWgJZ3vnrY11CNTRL-QxHSCwgGjg1e6KzZYt4tf1KwwN4m31BcY"
 
 jobs:
-
   secure-rdp:
-
-    runs-on: windows-latest
-
-    timeout-minutes: 3600
-
-
+    runs-on: windows-2025
+    timeout-minutes: 350
     steps:
-
       - name: Configure Core RDP Settings
-
         run: |
-
-          # Enable Remote Desktop and disable Network Level Authentication (if needed)
-
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-
-                             -Name "fDenyTSConnections" -Value 0 -Force
-
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-
-                             -Name "UserAuthentication" -Value 0 -Force
-
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-
-                             -Name "SecurityLayer" -Value 0 -Force
-
-
-          # Remove any existing rule with the same name to avoid duplication
-
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
           netsh advfirewall firewall delete rule name="RDP-Tailscale"
-
-         
-
-          # For testing, allow any incoming connection on port 3389
-
-          netsh advfirewall firewall add rule name="RDP-Tailscale" `
-
-            dir=in action=allow protocol=TCP localport=3389
-
-
-          # (Optional) Restart the Remote Desktop service to ensure changes take effect
-
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
           Restart-Service -Name TermService -Force
 
-
-      - name: Create RDP User with Secure Password
-
+      - name: Create RDP User
         run: |
-
-          Add-Type -AssemblyName System.Security
-
-          $charSet = @{
-
-              Upper   = [char[]](65..90)      # A-Z
-
-              Lower   = [char[]](97..122)     # a-z
-
-              Number  = [char[]](48..57)      # 0-9
-
-              Special = ([char[]](33..47) + [char[]](58..64) +
-
-                         [char[]](91..96) + [char[]](123..126)) # Special characters
-
-          }
-
-          $rawPassword = @()
-
-          $rawPassword += $charSet.Upper | Get-Random -Count 4
-
-          $rawPassword += $charSet.Lower | Get-Random -Count 4
-
-          $rawPassword += $charSet.Number | Get-Random -Count 4
-
-          $rawPassword += $charSet.Special | Get-Random -Count 4
-
-          $password = -join ($rawPassword | Sort-Object { Get-Random })
-
+          $password = "MR.English2008"
           $securePass = ConvertTo-SecureString $password -AsPlainText -Force
-
-          New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
-
-          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
-
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
-
-         
-
-          echo "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
-
-         
-
-          if (-not (Get-LocalUser -Name "RDP")) {
-
-              Write-Error "User creation failed"
-
-              exit 1
-
+          if (-not (Get-LocalUser -Name "HeRo" -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name "HeRo" -Password $securePass -AccountNeverExpires
           }
-
+          Add-LocalGroupMember -Group "Administrators" -Member "HeRo"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "HeRo"
+          echo "RDP_CREDS=User: HeRo | Password: $password" >> $env:GITHUB_ENV
 
       - name: Install Tailscale
-
         run: |
-
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-
-          $installerPath = "$env:TEMP\tailscale.msi"
-
-         
-
-          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
-
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
-
-          Remove-Item $installerPath -Force
-
+          Invoke-WebRequest -Uri $tsUrl -OutFile "$env:TEMP\tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$env:TEMP\tailscale.msi`"", "/quiet", "/norestart" -Wait
 
       - name: Establish Tailscale Connection
-
         run: |
-
-          # Bring up Tailscale with the provided auth key and set a unique hostname
-
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
-
-         
-
-          # Wait for Tailscale to assign an IP
-
-          $tsIP = $null
-
-          $retries = 0
-
-          while (-not $tsIP -and $retries -lt 10) {
-
-              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
-
-              Start-Sleep -Seconds 5
-
-              $retries++
-
-          }
-
-         
-
-          if (-not $tsIP) {
-
-              Write-Error "Tailscale IP not assigned. Exiting."
-
-              exit 1
-
-          }
-
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=$env:TAILSCALE_AUTHKEY --hostname=gh-runner-$env:GITHUB_RUN_ID
+          $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
           echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
 
-     
-
-      - name: Verify RDP Accessibility
-
+      - name: Create Downloader Script on Desktops
         run: |
-
-          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
-
-         
-
-          # Test connectivity using Test-NetConnection against the Tailscale IP on port 3389
-
-          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
-
-          if (-not $testResult.TcpTestSucceeded) {
-
-              Write-Error "TCP connection to RDP port 3389 failed"
-
-              exit 1
-
+          $rdpProfile = Get-ChildItem "C:\Users" -Filter "HeRo*" | Where-Object { $_.PSIsContainer } | Select-Object -First 1
+          if ($rdpProfile) {
+            $rdpUserDir = $rdpProfile.FullName
+          } else {
+            $rdpUserDir = "C:\Users\HeRo"
           }
 
-          Write-Host "TCP connectivity successful!"
+          $rdpDesktop = "$rdpUserDir\Desktop"
+          $publicDesktop = "C:\Users\Public\Desktop"
 
+          if (-not (Test-Path $rdpDesktop)) {
+            New-Item -ItemType Directory -Path $rdpDesktop -Force | Out-Null
+          }
 
-      - name: Maintain Connection
+          $payloadLines = @(
+            '@echo off',
+            'title HeRo Downloader',
+            'set DESKTOP_DIR=%USERPROFILE%\Desktop',
+            'cd /d "%DESKTOP_DIR%"',
+            'echo Downloading files to Desktop using curl...',
+            'curl.exe -L -o "build.rar" "https://github.com/ALMASONYH/OctopusEAX/releases/download/Release/build.rar"',
+            'curl.exe -L -o "DiscordSetup.exe" "https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64"',
+            'curl.exe -L -o "Voicemeeter8Setup_v3130.zip" "https://download.vb-audio.com/Download_CABLE/Voicemeeter8Setup_v3130.zip"',
+            'curl.exe -L -o "AudioRelaySetup.exe" "https://dl.audiorelay.net/setups/windows/audiorelay-0.27.5.exe"',
+            'echo Opening MediaFire links for you to download...',
+            'start https://www.mediafire.com/file/t2sdckwtlzoua1h/malik.xml/file',
+            'start https://www.mediafire.com/file/t3y1oh7p66wzsrc/Hero.m4a/file',
+            'echo Opening installers for manual installation...',
+            'start DiscordSetup.exe',
+            'start AudioRelaySetup.exe',
+            'echo Done! The installers are open, complete them manually.',
+            'pause'
+          )
+          $payload = $payloadLines -join "`r`n"
 
+          Set-Content -Path "$rdpDesktop\Download_Files.bat" -Value $payload -Encoding ASCII
+          Set-Content -Path "$publicDesktop\Download_Files.bat" -Value $payload -Encoding ASCII
+          Write-Host "✅ Downloader Script placed on Desktops."
+
+      - name: Keep Alive
         run: |
-
           Write-Host "`n=== RDP ACCESS ==="
-
           Write-Host "Address: $env:TAILSCALE_IP"
-
-          Write-Host "Username: RDP"
-
-          Write-Host "Password: $(echo $env:RDP_CREDS)"
-
+          Write-Host "Username: HeRo"
+          Write-Host "Password: MR.English2008"
           Write-Host "==================`n"
+          $endTime = (Get-Date).AddMinutes(350)
+          while ((Get-Date) -lt $endTime) {
+            Write-Host "[$(Get-Date)] RDP Active..."
+            Start-Sleep -Seconds 300
+          }
